@@ -7881,7 +7881,7 @@ const Frontispiece=(()=>{
  </g>
  <use xlink:href="#st" x="98" y="100" class="logoRay"/><use xlink:href="#st" x="614" y="101" class="logoRay later"/>
  </svg>`;
- function heading(){return logo+'<div id="titleCredit">原案・ラタオー</div><div id="edition">Ver. 1.11.1</div>'}
+ function heading(){return logo+'<div id="titleCredit">原案・ラタオー</div><div id="edition">Ver. 1.11.2</div>'}
  function draw(c,f){
    c.clearRect(0,0,320,224);
    const sin=Math.sin,cos=Math.cos,round=Math.round;
@@ -10701,16 +10701,57 @@ const standardPad={a:0,b:1,map:2,book:3,menu:9,u:12,d:13,l:14,r:15};
 const padActions=Object.keys(standardPad);
 const padNames={a:'決定',b:'戻る',menu:'メニュー',map:'地図',book:'旅の手帳',u:'上',d:'下',l:'左',r:'右'};
 const padOrder=['a','b','menu','map','book','stick','u','d','l','r'];
-function validPad(conf){
- return conf&&padActions.every(k=>Number.isInteger(conf[k])&&conf[k]>=0&&conf[k]<128)&&new Set(padActions.map(k=>conf[k])).size===padActions.length
+function validPad(conf,limit=128){
+ return conf&&padActions.every(k=>Number.isInteger(conf[k])&&conf[k]>=0&&conf[k]<limit)&&new Set(padActions.map(k=>conf[k])).size===padActions.length
 }
 if(!validPad(opts.pad))opts.pad={...standardPad};
 if(legacyLayout)saveSettings();
 let padID='',padFlavor='',padPrev=new Set(),padRaw=new Set(),padLock=false,padCapture=null;
-function readPad(){
- try{return Array.from(navigator.getGamepads?.()||[]).find(p=>p?.connected)}catch(e){return null}
+const splitDefault={...standardPad,a:128,b:129,map:130,book:131,menu:137};
+if(!validPad(opts.joyPair,256))opts.joyPair={...splitDefault};
+let splitPad=false,padCount=0,padTrace=[],lastSignal='',padModel='';
+function activeBindings(){return splitPad?opts.joyPair:opts.pad}
+function detectSide(p){
+ const n=p.id||'';
+ if(/057e.*2006/i.test(n))return 'L';
+ if(/057e.*2007/i.test(n))return 'R';
+ const m=/joy[ -]?con[ (:_-]*(left|right|l|r)\b/i.exec(n);
+ return m?m[1][0].toUpperCase():''
 }
+function readPad(){
+ let pads=[];
+ try{pads=Array.from(navigator.getGamepads?.()||[]).filter(p=>p?.connected)}catch(e){}
+ padCount=pads.length;
+ const left=pads.find(p=>detectSide(p)==='L'),right=pads.find(p=>detectSide(p)==='R');
+ if(left&&right&&(pads[0]===left||pads[0]===right))return [left,right];
+ if(opts.joinTwo&&pads.length===2)return left?[left,pads.find(p=>p!==left)]:right?[pads.find(p=>p!==right),right]:pads;
+ return pads.slice(0,1)
+}
+function tracePad(value){
+ if(!screenMenu?.padTest)return;
+ if(value){padTrace.unshift(value);padTrace.length=Math.min(3,padTrace.length)}
+ const box=$('padResult'),status=$('padStatus');
+ if(status)status.textContent=(splitPad?'左右を別々に検出':padCount?'入力元 '+padCount+' 台':'未接続')+'　'+padModel;
+ if(box)box.textContent=padTrace.join('\n')||'入力待ち…'
+}
+function padTest(back){
+ padLock=true;padTrace=[];lastSignal='';
+ const done=()=>{padLock=true;back()};
+ menu({html:settingsHead('ボタン入力テスト','履歴は直近３件')+
+ panel(7,40,306,132,'<div id="padStatus" class="gold small" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>'+line()+
+ '<div id="padResult" class="aqua" style="white-space:pre;line-height:17px;height:53px;overflow:hidden"></div>'+line()+
+ '<div class="padHint">Ｌ・Ｒを一つずつ押してください。<br>終了は「戻る」をタップしてください。</div>'),
+ x:7,y:175,w:306,h:43,row:28,entries:[['戻る',done]],back:done,padTest:true,after:()=>tracePad()})
+}
+window.addEventListener('blur',()=>tracePad('ゲーム画面から離れました'));
+window.addEventListener('keydown',e=>{
+ if(!screenMenu?.padTest||e.repeat)return;
+ tracePad('キー入力　'+(e.metaKey?'⌘ ':'')+(e.code||'不明'));
+ if(e.code!=='Escape'){if(e.cancelable)e.preventDefault();e.stopImmediatePropagation()}
+},true);
 function padLabel(id){
+ if(splitPad)return (id>=128?'右':'左')+' '+(id%128);
+ if(padFlavor==='switch'&&id>=4&&id<=7)return ['L','R','ZL','ZR'][id-4];
  const common=['× / A','○ / B','□ / X','△ / Y','L1 / LB','R1 / RB','L2 / LT','R2 / RT','SELECT','START','L3','R3','十字 ↑','十字 ↓','十字 ←','十字 →'];
  const ps=['×','○','□','△','L1','R1','L2','R2','CREATE','OPTIONS','L3','R3'];
  const xb=['A','B','X','Y','LB','RB','LT','RT','VIEW','MENU','LS','RS'];
@@ -10721,32 +10762,35 @@ function padMenu(back,sel=0){
  const again=i=>padMenu(back,i);
  const entries=padOrder.map((k,i)=>{
   if(k==='stick')return ['<span>左スティック</span><span>'+(opts.stick?'有効':'無効')+'</span>',()=>{opts.stick=1-opts.stick;saveSettings();again(i)}];
-  return ['<span>'+padNames[k]+'</span><span>'+padLabel(opts.pad[k])+'</span>',()=>listenForPad(k,()=>again(i))]
+  return ['<span>'+padNames[k]+'</span><span>'+padLabel(activeBindings()[k])+'</span>',()=>listenForPad(k,()=>again(i))]
  });
  entries.push(['初期配置に戻す',()=>confirmBox('コントローラーの割り当てと左スティックを初期設定に戻しますか？',()=>{
-  opts.pad={...standardPad};opts.stick=1;padLock=true;saveSettings();again(10)
- },()=>again(10))],['設定に戻る',back]);
- const msg=padID?'操作を選び、使いたいボタンを押してください。<br>使用中のボタンを選ぶと、割り当てが入れ替わります。':'接続後、コントローラーのボタンを押してください。<br>未接続でもボタン一覧から割り当てられます。';
- const html=settingsHead('コントローラー割り当て',padID?'◆ 接続中':'◇ 未接続')+panel(7,177,306,41,msg,'padHint');
- menu({html,x:7,y:40,w:306,h:134,cols:2,row:20,entries,back,sel,css:'padassign',padRefresh:i=>again(i)})
+  if(splitPad)opts.joyPair={...splitDefault};else opts.pad={...standardPad};opts.stick=1;padLock=true;saveSettings();again(10)
+ },()=>again(10))],['入力テスト',()=>padTest(()=>again(11))],['２台入力　'+(opts.joinTwo?'手動':'自動'),()=>{
+ if(opts.joinTwo){opts.joinTwo=false;saveSettings();again(12);return}
+ confirmBox('左右を自動検出できない場合、接続中の２台を一緒に使います。よろしいですか？',()=>{opts.joinTwo=true;saveSettings();again(12)},()=>again(12))
+ }],['設定に戻る',back]);
+ const msg=splitPad?'左右の番号はボタンの識別番号です。<br>操作を選んで実際に使うボタンを押してください。':padID?'操作を選び、使いたいボタンを押してください。<br>使用中のボタンを選ぶと、割り当てが入れ替わります。':'接続後、コントローラーのボタンを押してください。<br>未接続でもボタン一覧から割り当てられます。';
+ const html=settingsHead('コントローラー割り当て',splitPad?'◆ 左右２台':padID?'◆ 接続中':'◇ 未接続')+panel(7,177,306,41,msg,'padHint');
+ menu({html,x:7,y:40,w:306,h:134,cols:2,row:17,entries,back,sel,css:'padassign',padRefresh:i=>again(i)})
 }
 function listenForPad(k,back){
  const done=()=>{padCapture=null;padLock=true;back()};
  function bind(id){
-   const other=padActions.find(q=>q!==k&&opts.pad[q]===id);
-   if(other)opts.pad[other]=opts.pad[k];
-   opts.pad[k]=id;
+   const other=padActions.find(q=>q!==k&&activeBindings()[q]===id);
+   if(other)activeBindings()[other]=activeBindings()[k];
+   activeBindings()[k]=id;
    if(saveSettings()&&other)notify('「'+padNames[k]+'」と「'+padNames[other]+'」を交換しました',1700);
    done()
  }
  function pickButton(){
    padCapture=null;
-   const entries=Array.from({length:16},(_,i)=>[padLabel(i),()=>bind(i)]);
+   const entries=Array.from({length:splitPad?32:16},(_,i)=>{const n=i<16?i:i+112;return [padLabel(n),()=>bind(n)]});
    entries.push(['取消',done],['入力待ち',()=>listenForPad(k,back)]);
-   menu({html:settingsHead('「'+padNames[k]+'」に割り当て','ボタン一覧'),x:10,y:40,w:300,h:177,cols:3,row:27,css:'padchips',entries,back:done,sel:Math.min(15,opts.pad[k])})
+   menu({html:settingsHead('「'+padNames[k]+'」に割り当て','ボタン一覧'),x:10,y:40,w:300,h:177,cols:3,row:27,css:'padchips',entries,back:done,sel:splitPad&&activeBindings()[k]>=128?16+Math.min(15,activeBindings()[k]-128):Math.min(15,activeBindings()[k])})
  }
  const html=settingsHead('コントローラー割り当て','入力待ち')+
- panel(12,43,296,119,'<div class="gold padBindTitle" style="margin-top:5px">'+padNames[k]+'</div><div style="text-align:center;line-height:20px"><span class="aqua small">現在　'+padLabel(opts.pad[k])+'</span>'+line()+'割り当てたいボタンを押してください。<br><span class="tiny dim">使用中の場合は、今のボタンと入れ替えます。</span></div>');
+ panel(12,43,296,119,'<div class="gold padBindTitle" style="margin-top:5px">'+padNames[k]+'</div><div style="text-align:center;line-height:20px"><span class="aqua small">現在　'+padLabel(activeBindings()[k])+'</span>'+line()+'割り当てたいボタンを押してください。<br><span class="tiny dim">使用中の場合は、今のボタンと入れ替えます。</span></div>');
  menu({html,x:12,y:168,w:296,h:46,row:31,entries:[['一覧から選ぶ',pickButton],['キャンセル',done]],cols:2,back:done,sel:1});
  padCapture={bind,done,menu:screenMenu,ready:padRaw.size===0,started:performance.now()}
 }
@@ -10756,25 +10800,33 @@ function clearPadState(){
  if(padCapture)padCapture.done()
 }
 function pollPad(){
- const p=readPad(),id=p?String(p.index)+'|'+p.id:'';
+ const pads=readPad(),p=pads[0],id=pads.map(v=>v.index+'|'+v.id).join('||');
+ splitPad=pads.length===2;
  const changed=id!==padID;
  if(changed){
    const previous=padID;
    padID=id;
-   padFlavor=!p?'':p.mapping!=='standard'?'other':/dualsense|dualshock|playstation|054c/i.test(id)?'ps':/xbox|xinput|045e/i.test(id)?'xb':'';
+   padModel=pads.map(v=>v.id.slice(0,16)).join(' / ');lastSignal='';
+   padFlavor=!p?'':p.mapping!=='standard'?'other':/joy[ -]?con|nintendo|057e/i.test(id)?'switch':/dualsense|dualshock|playstation|054c/i.test(id)?'ps':/xbox|xinput|045e/i.test(id)?'xb':'';
    if(previous)clearPadState();
    else if(!padCapture&&screenMenu?.padRefresh)padLock=true;
    if(screenMenu?.padRefresh)screenMenu.padRefresh(screenMenu.sel);
  }
  if(padCapture&&padCapture.menu!==screenMenu)padCapture=null;
  if(padCapture&&performance.now()-padCapture.started>=15000){padCapture.done();notify('入力待ちを終了しました')}
- if(!p)return;
+ if(!p){if(changed)tracePad();return}
  const raw=new Set();
+ for(const [side,p] of pads.entries()){
  for(let i=0;i<Math.min(128,p.buttons.length);i++){
   let b=p.buttons[i];
-  if(b?.pressed||b?.value>.65)raw.add(i)
- }
+  if(b?.pressed||b?.value>.65)raw.add(i+128*side)
+ }}
  padRaw=raw;
+ if(screenMenu?.padTest){
+   const signal=[...raw].map(padLabel).join(' + ');
+   if(signal!==lastSignal||changed)tracePad(signal);
+   lastSignal=signal;return
+ }
  const x=p.axes?.[0]||0,y=p.axes?.[1]||0;
  const tilt=opts.stick&&max(Math.abs(x),Math.abs(y))>.55;
  if(padCapture){
@@ -10787,12 +10839,15 @@ function pollPad(){
  if(padLock){if(!raw.size&&!tilt){padLock=false;padPrev.clear()}return}
  const state=new Set();
  for(const i of raw){
-  const k=padActions.find(k=>opts.pad[k]===i)||({4:'l',5:'r',8:'book'})[i];
+  const k=padActions.find(k=>activeBindings()[k]===i)||(splitPad?null:({4:'l',5:'r',8:'book'})[i]);
   if(k)state.add(k)
  }
  if(tilt)state.add(Math.abs(x)>Math.abs(y)?(x<0?'l':'r'):(y<0?'u':'d'));
  for(const key of padPrev)if(!state.has(key))release('g'+key);
- for(const key of state)if(!padPrev.has(key)){Music.unlock();press(key,'g'+key);break}
+ for(const key of state)if(!padPrev.has(key)){
+   Music.unlock();press(key,'g'+key);
+   if(!splitPad||mode!=='field')break
+ }
  padPrev=state
 }
 ;
